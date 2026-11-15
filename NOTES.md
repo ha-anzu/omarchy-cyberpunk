@@ -6,6 +6,8 @@ Short version for the next person, or the next agent. The long record is `CHANGE
 
 **Do not retune the glitch.** `shader/cp2077.frag` is the look. Quiet windows are `8.0` (always) and `12.5` (30%). Idle split stays tiny so text stays solid. Hits are uneven on purpose.
 
+**The glitch key is `o.rebind`.** Omarchy already binds `Super+Shift+Alt+G` to WhatsApp. `o.bind` would leave that in place.
+
 **A still screen freezes a hit unless vfr is off.** While the shader is on, `debug:damage_tracking = 0` and `debug:vfr = false`. Damage tracking off is what redraws. Variable frame rate still skips the next frame when nothing else moves, and the last tear stays up. Off restores shader `""`, damage tracking `2`, and `vfr true`. The flag file `~/.local/state/omarchy/cp2077-glitch-off` means off. `Super+Shift+Alt+G` owns that flag. Do not add a 60 fps animation for the time the glitch is off.
 
 **Battery.** The redraw is the cost. On a ROG Flow Z13 GZ301ZE it was about 1 W extra at 120 Hz on AC, and about 0.5–1 W at 60 Hz on battery, roughly 1–2% of a capped charge per hour. The key turns it off. The frame lines step every 1100 ms. That paint is not measurable on top of the shader, so leave them moving.

@@ -41,6 +41,17 @@ end
 
 if hl.plugin and hl.plugin.hyprgrass and hl.plugin.hyprgrass.bind then
   pcall(function()
+    -- A reload runs this again. Unset first so the swipe does not stack.
+    if hl.plugin.hyprgrass.gesture then
+      for _ = 1, 8 do
+        pcall(function()
+          hl.plugin.hyprgrass.gesture({
+            pattern = { kind = "swipe", fingers = 3, direction = "horizontal" },
+            action = "unset",
+          })
+        end)
+      end
+    end
     hl.plugin.hyprgrass.gesture({
       pattern = { kind = "swipe", fingers = 3, direction = "horizontal" },
       action = "workspace",

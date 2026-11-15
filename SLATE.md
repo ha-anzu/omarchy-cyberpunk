@@ -12,7 +12,7 @@ Slate means that touchpad is gone. The panel follows the accelerometer. squeekbo
 
 Rotation, the pen, palm rejection, and the touch keyboard run on AC and on battery. Battery waits for 3 steady samples before a turn. AC waits for 2. The SLATE, DECK, and turn notices are AC only.
 
-`Super+Alt+R` locks rotation. `Super+Shift+K` pins the touch keyboard. Do not take `Super+K`. That opens the keybindings menu. A three-finger tap also locks rotation. A swipe up from the bottom edge pins the keyboard. A three-finger horizontal swipe changes workspace. One-finger column scroll is a different gesture. Leave it.
+`Super+Alt+R` locks rotation. `Super+Shift+K` pins the touch keyboard. Do not take `Super+K`. That opens the keybindings menu. A three-finger tap also locks rotation. A swipe up from the bottom edge pins the keyboard. A three-finger horizontal swipe changes workspace. The config unsets that swipe before adding it, so a reload does not stack copies. One-finger column scroll is a different gesture. Leave it.
 
 ## Pen
 
