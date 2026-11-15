@@ -2,5 +2,9 @@
   "lock.city": "NIGHT CITY",
   "lock.sealed": "SEALED",
   "lock.access": "ACCESS",
-  "lock.touch": "TOUCH"
+  "lock.touch": "TOUCH",
+  "lock.denied": "DENIED",
+  "lock.granted": "MATCH",
+  "lock.deniedLine": "ACCESS DENIED",
+  "lock.grantedLine": "ACCESS GRANTED"
 }

@@ -1,0 +1,156 @@
+diff -ruN a/FingerprintModel.js b/FingerprintModel.js
+--- a/FingerprintModel.js	2026-11-15 18:14:07.383428997 +0700
++++ b/FingerprintModel.js	2026-11-15 18:14:07.384865757 +0700
+@@ -1,6 +1,10 @@
+ // Back off missing prompts and fast device errors; ordinary mismatches
+ // and a full scan window without a finger keep the normal swipe interval.
+ var MATCH_RETRY_MS = 250
++// Android's fingerprint dialog keeps an error on screen for 2 seconds
++// (FingerprintDialogFragment.MESSAGE_DISPLAY_TIME_MS) while the sensor
++// stays armed. Same hold here: the next read starts at once, the words stay.
++var DENIED_HOLD_MS = 2000
+ var FAST_ERROR_MS = 2000
+ var NUDGE_COOLDOWN_MS = 2000
+ var IDLE_CLEAR_MS = 32000
+@@ -70,6 +74,7 @@
+ if (typeof module !== "undefined") {
+   module.exports = {
+     MATCH_RETRY_MS: MATCH_RETRY_MS,
++    DENIED_HOLD_MS: DENIED_HOLD_MS,
+     FAST_ERROR_MS: FAST_ERROR_MS,
+     NUDGE_COOLDOWN_MS: NUDGE_COOLDOWN_MS,
+     IDLE_CLEAR_MS: IDLE_CLEAR_MS,
+diff -ruN a/Service.qml b/Service.qml
+--- a/Service.qml	2026-11-15 18:14:07.382521667 +0700
++++ b/Service.qml	2026-11-15 18:14:07.384222943 +0700
+@@ -50,6 +50,10 @@
+   property string pendingPassword: ""
+   property string failureMessage: ""
+   property int failedAttempts: 0
++  // "" while listening, "denied" after a reached miss, "granted" for the
++  // beat before the session opens. Preview uses previewVerdict on its own.
++  property string fingerprintVerdict: ""
++  property string previewVerdict: ""
+   property string backgroundPath: ""
+   property string videoPosterPath: ""
+   property int backgroundVersion: 0
+@@ -197,6 +201,9 @@
+     failedAttempts = 0
+     authenticatingPassword = false
+     fingerprintAuthenticating = false
++    fingerprintVerdict = ""
++    fingerprintDeniedTimer.stop()
++    fingerprintGrantTimer.stop()
+     fingerprintUnreachedStreak = 0
+     fingerprintAttemptFastError = false
+     fingerprintAttemptPromptedAtMs = 0
+@@ -431,7 +438,9 @@
+     // An error can arrive before the sleep watcher notices the wall-clock gap.
+     var now = Date.now()
+     fingerprintAttemptFastError = !!deviceError && fingerprintAttemptReachedDevice && now - fingerprintAttemptPromptedAtMs < FingerprintModel.FAST_ERROR_MS
+-    var usableAttempt = fingerprintAttemptReachedDevice && !fingerprintAttemptFastError
++    // A prompt means the reader answered. Retry at once, including a fast
++    // error after that prompt. Back off only when the reader never answered.
++    var usableAttempt = fingerprintAttemptReachedDevice
+     if (!usableAttempt && fingerprintSleepWatch.running
+         && FingerprintModel.spannedSleep(now - fingerprintSleepWatch.lastTickMs, fingerprintSleepWatch.interval)) {
+       noteFingerprintResumed()
+@@ -449,7 +458,19 @@
+       logEvent("fingerprint-recovered: streak=" + previousStreak)
+     }
+     fingerprintLastSettleMs = now
+-    armFingerprintRetry(FingerprintModel.retryDelayMs(fingerprintUnreachedStreak))
++    // The reader answered. Show the miss and open the next read at once.
++    // A reader that never prompted still uses the backoff.
++    var delay = FingerprintModel.retryDelayMs(fingerprintUnreachedStreak)
++    if (usableAttempt) {
++      fingerprintVerdict = "denied"
++      logEvent("fingerprint-denied")
++      fingerprintDeniedTimer.restart()
++      delay = 1
++    } else {
++      fingerprintVerdict = ""
++      fingerprintDeniedTimer.stop()
++    }
++    armFingerprintRetry(delay)
+   }
+ 
+   function handleFingerprintFinished(result) {
+@@ -457,7 +478,12 @@
+       // A match after a run of misses is the recovery too; the unlock resets
+       // the streak without settling, so log it here or it leaves no trace.
+       if (fingerprintUnreachedStreak > 0) logEvent("fingerprint-recovered: streak=" + fingerprintUnreachedStreak)
+-      finishUnlock()
++      fingerprintAuthenticating = false
++      fingerprintReachTimer.stop()
++      fingerprintDeniedTimer.stop()
++      fingerprintVerdict = "granted"
++      logEvent("fingerprint-granted")
++      fingerprintGrantTimer.restart()
+     } else {
+       settleFingerprintAttempt(result === PamResult.Error)
+     }
+@@ -513,6 +539,7 @@
+         backgroundVersion: root.backgroundVersion
+         fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable
+         fingerprintUnavailable: root.fingerprintUnavailable
++        fingerprintVerdict: root.fingerprintVerdict
+         authenticatingPassword: root.authenticatingPassword
+         failureMessage: root.failureMessage
+         failedAttempts: root.failedAttempts
+@@ -547,8 +574,9 @@
+       backgroundPath: root.backgroundPath
+       videoPosterPath: root.videoPosterPath
+       backgroundVersion: root.backgroundVersion
+-      fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable
+-      fingerprintUnavailable: root.fingerprintUnavailable
++      fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable || root.previewVerdict.length > 0
++      fingerprintUnavailable: false
++      fingerprintVerdict: root.previewVerdict
+       authenticatingPassword: false
+       failureMessage: ""
+       failedAttempts: 0
+@@ -684,6 +712,26 @@
+     onTriggered: root.timeoutFingerprintReach()
+   }
+ 
++  // The miss stays readable while the next read is already armed.
++  Timer {
++    id: fingerprintDeniedTimer
++    interval: FingerprintModel.DENIED_HOLD_MS
++    repeat: false
++    onTriggered: {
++      if (root.fingerprintVerdict === "denied") root.fingerprintVerdict = ""
++    }
++  }
++
++  // The match has to be on screen before the session opens, or it is never seen.
++  Timer {
++    id: fingerprintGrantTimer
++    interval: 640
++    repeat: false
++    onTriggered: {
++      if (root.lockRequested) root.finishUnlock()
++    }
++  }
++
+   Process {
+     id: readlinkProc
+     command: ["bash", "-c", "path=$(readlink -f -- \"$1\") && printf '%s\\n%s\\n' \"$path\" \"$(stat -Lc %Y:%s -- \"$path\" 2>/dev/null)\"", "_", root.currentBackgroundLink]
+@@ -911,8 +959,16 @@
+       return "ok"
+     }
+ 
++    function previewPlate(kind: string): string {
++      if (kind !== "idle" && kind !== "denied" && kind !== "granted") return "bad"
++      root.previewVerdict = kind === "idle" ? "" : kind
++      root.previewVisible = true
++      return "ok"
++    }
++
+     function hidePreview(): string {
+       root.previewVisible = false
++      root.previewVerdict = ""
+       return "ok"
+     }
+   }

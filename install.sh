@@ -62,6 +62,11 @@ PY
   mkdir -p "$dst/i18n"
   cp -a "$SRC/plugin/nightcity.lock/i18n/en.json" "$dst/i18n/en.json"
   cp -a "$SRC/plugin/nightcity.lock/manifest.json" "$dst/manifest.json"
+  # Stock service, plus the miss and match lines. A future Omarchy lock that
+  # no longer matches this patch keeps the plate and skips the lines.
+  if ! patch -d "$dst" -p1 --forward --batch < "$SRC/plugin/nightcity.lock/fingerprint-verdict.patch"; then
+    echo "Fingerprint verdict patch did not apply. The plate still draws, without the miss and match lines."
+  fi
 }
 
 install_nightcity_polkit() {

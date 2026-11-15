@@ -12,6 +12,8 @@ Item {
   property int backgroundVersion: 0
   property bool fingerprintConfigured: false
   property bool fingerprintUnavailable: false
+  // "", "denied", or "granted". The plate and the line under it follow this.
+  property string fingerprintVerdict: ""
   property bool authenticatingPassword: false
   property string failureMessage: ""
   property int failedAttempts: 0
@@ -493,8 +495,12 @@ Item {
       anchors.top: inputField.bottom
       anchors.topMargin: 36
       anchors.horizontalCenter: parent.horizontalCenter
-      readonly property color ink: root.fingerprintUnavailable ? "#FE1038" : "#FCEE0A"
-      readonly property color ink2: root.fingerprintUnavailable ? "#FCEE0A" : "#00F0FF"
+      readonly property bool denied: root.fingerprintVerdict === "denied"
+      readonly property bool granted: root.fingerprintVerdict === "granted"
+      // Wrong password turns the password box red and leaves the yellow tick.
+      // A rejected print does the same. A match flips the plate to cyan.
+      readonly property color ink: (root.fingerprintUnavailable || denied) ? "#FE1038" : (granted ? "#00F0FF" : "#FCEE0A")
+      readonly property color ink2: (root.fingerprintUnavailable || denied || granted) ? "#FCEE0A" : "#00F0FF"
       onInkChanged: readerCanvas.requestPaint()
       onInk2Changed: readerCanvas.requestPaint()
 
@@ -523,13 +529,14 @@ Item {
           ctx.lineTo(x, y + h - cuts[3])
           ctx.lineTo(x, y + cuts[0])
           ctx.closePath()
-          ctx.fillStyle = root.fingerprintUnavailable ? "rgba(40, 8, 14, 0.88)" : "rgba(8, 12, 18, 0.86)"
+          ctx.fillStyle = readerPlate.granted ? "rgba(4, 22, 26, 0.90)" : ((root.fingerprintUnavailable || readerPlate.denied) ? "rgba(40, 8, 14, 0.88)" : "rgba(8, 12, 18, 0.86)")
           ctx.fill()
           root.strokeFrame(ctx, x, y, w, h, 19, readerPlate.ink, readerPlate.ink2)
         }
         Connections {
           target: root
           function onFrameStepChanged() { readerCanvas.requestPaint() }
+          function onFingerprintVerdictChanged() { readerCanvas.requestPaint() }
         }
         Component.onCompleted: requestPaint()
         onWidthChanged: requestPaint()
@@ -541,7 +548,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: -8
-        text: strings.t("lock.touch")
+        text: readerPlate.granted ? strings.t("lock.granted") : (readerPlate.denied ? strings.t("lock.denied") : strings.t("lock.touch"))
         color: readerPlate.ink
         font.family: Style.font.family
         font.pixelSize: 12
@@ -565,6 +572,40 @@ Item {
     // The crossed-out icon has no meaning to a user who has never seen it — it
     // is not intuitive that it signals a broken reader — so the words carry the
     // explanation and the icon only reinforces it.
+    Text {
+      objectName: "fingerprintVerdictNotice"
+      textFormat: Text.PlainText
+      anchors.top: readerPlate.bottom
+      anchors.topMargin: 16
+      anchors.horizontalCenter: parent.horizontalCenter
+      visible: root.fingerprintConfigured && !root.fingerprintUnavailable && readerPlate.denied
+      opacity: readerPlate.denied ? 1 : 0
+      text: strings.t("lock.deniedLine")
+      color: "#FE1038"
+      font.family: Style.font.family
+      font.pixelSize: Style.font.heading
+      font.letterSpacing: 3
+      horizontalAlignment: Text.AlignHCenter
+      Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+    }
+
+    Text {
+      objectName: "fingerprintGrantedNotice"
+      textFormat: Text.PlainText
+      anchors.top: readerPlate.bottom
+      anchors.topMargin: 16
+      anchors.horizontalCenter: parent.horizontalCenter
+      visible: root.fingerprintConfigured && !root.fingerprintUnavailable && readerPlate.granted
+      opacity: readerPlate.granted ? 1 : 0
+      text: strings.t("lock.grantedLine")
+      color: "#00F0FF"
+      font.family: Style.font.family
+      font.pixelSize: Style.font.heading
+      font.letterSpacing: 3
+      horizontalAlignment: Text.AlignHCenter
+      Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+    }
+
     Text {
       objectName: "fingerprintUnavailableNotice"
       textFormat: Text.PlainText

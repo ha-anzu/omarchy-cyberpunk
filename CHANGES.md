@@ -24,7 +24,7 @@ This file is the record of the behavior and the files. `NOTES.md` is the short l
 | `plugin/nightcity.polkit/` | Fingerprint prompt plate. The agent is copied at install time |
 | `install.sh` | The only install path |
 
-`install.sh` does not vendor the lock's `Service.qml`. It copies the copy that shipped with Omarchy, then replaces `LockView.qml`, `i18n/en.json`, and `manifest.json`.
+`install.sh` does not vendor the lock's `Service.qml`. It copies the copy that shipped with Omarchy, replaces `LockView.qml`, `i18n/en.json`, and `manifest.json`, then applies `fingerprint-verdict.patch` for the miss and match lines.
 
 ## Screen glitch
 
@@ -126,7 +126,7 @@ The packaged lock under `/usr/share/omarchy/shell/plugins/lock` stays untouched.
 
 The page frame, the password plate, and the fingerprint plate use a 1 px `strokeFrame`. No halo, and no thick core. The window glow does not belong on these plates. The page seed is 4. The password seed is 11. The fingerprint plate seed is 19. The page stroke is `#FCEE0A` with a `#00F0FF` tick, inset 16 px. The password plate is an uneven chamfered octagon, filled `rgba(8, 12, 18, 0.86)`, or `rgba(40, 8, 14, 0.88)` after a bad password. A bad password turns the stroke `#FE1038` and the tick yellow. The caption reads ACCESS.
 
-The page is not only that box. Inside the screen stroke, `paintPage` draws 1 px cyan corner marks, a cyan rule on each side of the title, and a footer rule with two cyan diamonds. Yellow rules disappear on a yellow wallpaper, so those marks are cyan. Above the field, the row is text: NIGHT CITY in yellow, SEALED in cyan. The fingerprint reader, when one is enrolled, is its own plate under the field. The caption is TOUCH. Those four strings are `plugin/nightcity.lock/i18n/en.json`. The password field still focuses itself and drops auto-repeat.
+The page is not only that box. Inside the screen stroke, `paintPage` draws 1 px cyan corner marks, a cyan rule on each side of the title, and a footer rule with two cyan diamonds. Yellow rules disappear on a yellow wallpaper, so those marks are cyan. Above the field, the row is text: NIGHT CITY in yellow, SEALED in cyan. The fingerprint reader, when one is enrolled, is its own plate under the field. While it is listening the caption is TOUCH, yellow stroke, cyan tick. A reached miss turns that plate red, caption DENIED, with ACCESS DENIED under it, and the next read starts at once. The words stay for 2 seconds, then the caption returns to TOUCH. A match turns the plate cyan, caption MATCH, with ACCESS GRANTED, and the session opens after a short beat. The stroke stays 1 px. No glow. Those strings are `plugin/nightcity.lock/i18n/en.json`. The password field still focuses itself and drops auto-repeat.
 
 The gaps still slide every 1100 ms while shell animations are on. That timer is the same small step as the windows.
 
