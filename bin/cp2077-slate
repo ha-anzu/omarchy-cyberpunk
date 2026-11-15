@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""Tablet posture for the Flow Z13.
+
+Deck is the folio keyboard attached. The panel stays landscape.
+Slate is the folio off. The panel follows the accelerometer, the pen stays
+mapped to the glass, and squeekboard comes up when a text field is focused.
+
+Both power modes get the behavior that has to work: rotation, the pen, palm
+rejection (the kernel already groups the pen and the glass), and the touch
+keyboard. Survival waits for one more steady sample before rotating, so a
+bump in the hand does not repaint the whole panel. Jacked-in (AC) also
+announces slate, deck, and turns. Those toasts are the only extra cost.
+"""
+
+import fcntl
+import glob
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "omarchy"
+CONF = HOME / ".config/omarchy/slate.conf"
+IIO_ROOT = Path("/sys/bus/iio/devices")
+TOUCH = "elan9008:00-04f3:2ed7"
+STYLUS = "elan9008:00-04f3:2ed7-stylus"
+FOLIO_MARK = "N-KEY Device Touchpad"
+OSK_BUS = "sm.puri.OSK0"
+FCITX_UNIT = "omarchy-fcitx5.service"
+
+LOCK_PATH = STATE / "rog-slate.lock"
+PID_PATH = STATE / "rog-slate.pid"
+LOG_PATH = STATE / "rog-slate.log"
+TRANSFORM_PATH = STATE / "panel-transform"
+OUTPUT_PATH = STATE / "panel-output"
+MODE_PATH = STATE / "slate-mode"
+ROTATION_LOCK = STATE / "rotation-lock"
+OSK_HOLD = STATE / "osk-hold"
+
+# ay < 0 is landscape on this panel, read while the folio was on and the
+# screen was open. ax is the left-right axis. x_sign flips portrait if the
+# mount is mirrored. See ~/.config/omarchy/slate.conf.
+DEFAULT_X_SIGN = 1
+
+
+def log(message):
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > 120_000:
+            LOG_PATH.write_text("")
+        with LOG_PATH.open("a") as handle:
+            handle.write(time.strftime("%H:%M:%S ") + message + "\n")
+    except OSError:
+        pass
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def read_sysfs(path, wait=0.35):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text + "\n")
+    tmp.replace(path)
+
+
+def flag(path):
+    return path.exists() and read_text(path) != "0"
+
+
+def set_flag(path, on):
+    if on:
+        write_text(path, "1")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def x_sign():
+    sign = DEFAULT_X_SIGN
+    try:
+        for line in CONF.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line.startswith("x_sign="):
+                value = int(line.split("=", 1)[1].strip())
+                if value in (1, -1):
+                    sign = value
+    except (OSError, ValueError):
+        pass
+    return sign
+
+
+def power_source():
+    value = read_text(STATE / "power-source")
+    if value in ("ac", "battery"):
+        return value
+    online = read_text(Path("/sys/class/power_supply/AC0/online"))
+    return "battery" if online == "0" else "ac"
+
+
+def folio_attached():
+    for name_path in glob.glob("/sys/class/input/event*/device/name"):
+        if FOLIO_MARK in read_text(Path(name_path)):
+            return True
+    return False
+
+
+def accel_device():
+    for path in sorted(IIO_ROOT.glob("iio:device*")):
+        try:
+            name = (path / "name").read_text().strip()
+        except OSError:
+            continue
+        if name == "accel_3d":
+            return path
+    return None
+
+
+class AccelReader:
+    """One sample at a time. Killing a read wedges the HID sensor hub."""
+
+    def __init__(self):
+        self.proc = None
+
+    def poll(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return None
+        if self.proc is not None:
+            out = ""
+            if self.proc.stdout is not None:
+                out = self.proc.stdout.read()
+            self.proc = None
+            parts = out.split()
+            if len(parts) != 4:
+                raise TimeoutError("accelerometer")
+            scale = float(parts[0])
+            return tuple(int(part) * scale for part in parts[1:])
+
+        device = accel_device()
+        if device is None:
+            raise TimeoutError("accelerometer")
+        script = (
+            "import pathlib\n"
+            f"d = pathlib.Path({str(device)!r})\n"
+            "scale = d.joinpath('in_accel_scale').read_text().strip()\n"
+            "axes = [d.joinpath(f'in_accel_{a}_raw').read_text().strip() for a in 'xyz']\n"
+            "print(scale, *axes)\n"
+        )
+        self.proc = subprocess.Popen(
+            ["python3", "-c", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return None
+
+
+def classify(ax, ay, az, sign):
+    """Return 0, 1, 2, 3, or None to keep the current angle.
+
+    0 landscape, 1 clockwise 90, 2 upside down, 3 the other portrait.
+    None when the panel is flat or still between two angles.
+    """
+    ax *= sign
+    in_plane = math.hypot(ax, ay)
+    if abs(az) > 7.5 and in_plane < 5.0:
+        return None
+    if abs(ax) > abs(ay) + 1.5 and abs(ax) > 5.0:
+        return 1 if ax > 0 else 3
+    if abs(ay) > abs(ax) + 1.5 and abs(ay) > 5.0:
+        return 0 if ay < 0 else 2
+    return None
+
+
+def wayland_alive():
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not signature or not runtime:
+        return True
+    return os.path.exists(f"{runtime}/hypr/{signature}/.socket.sock")
+
+
+def hyprctl_json(command):
+    out = subprocess.check_output(["hyprctl", *command, "-j"], text=True, timeout=2)
+    import json
+    return json.loads(out)
+
+
+def on_flow_z13():
+    try:
+        name = Path("/sys/class/dmi/id/product_name").read_text()
+    except OSError:
+        return False
+    return "GZ301ZE" in name
+
+
+def panel_monitor():
+    for mon in hyprctl_json(["monitors"]):
+        name = mon.get("name") or ""
+        description = mon.get("description") or ""
+        # Connector class only. The output name stays in the state file.
+        if name.startswith("eDP") or "LQ134N1JW54" in description:
+            if name and read_text(OUTPUT_PATH) != name:
+                write_text(OUTPUT_PATH, name)
+            return mon
+    return None
+
+
+def bind_digitizers(transform):
+    """Map the glass and the pen without changing the panel mode."""
+    mon = panel_monitor()
+    if not mon:
+        return False
+    import json
+    lua = ""
+    for device in (TOUCH, STYLUS):
+        lua += (
+            "hl.device({ name = "
+            + json.dumps(device)
+            + ", output = "
+            + json.dumps(mon["name"])
+            + ", transform = "
+            + str(int(transform))
+            + " })\n"
+        )
+    subprocess.check_call(["hyprctl", "eval", lua], timeout=2, stdout=subprocess.DEVNULL)
+    return True
+
+
+def apply_transform(transform):
+    mon = panel_monitor()
+    if not mon:
+        log("no internal panel")
+        return False
+    name = mon["name"]
+    scale = mon.get("scale", "auto")
+    if isinstance(scale, float) and scale.is_integer():
+        scale = int(scale)
+    hz = int(round(float(mon.get("refreshRate") or 60)))
+    mode = f"{mon['width']}x{mon['height']}@{hz}"
+    position = f"{mon.get('x', 0)}x{mon.get('y', 0)}"
+    import json
+    scale_lua = json.dumps(scale) if isinstance(scale, str) else scale
+    lua = (
+        "hl.monitor({ output = "
+        + json.dumps(name)
+        + ", mode = "
+        + json.dumps(mode)
+        + ", position = "
+        + json.dumps(position)
+        + ", scale = "
+        + str(scale_lua)
+        + ", transform = "
+        + str(int(transform))
+        + " })\n"
+        + "hl.device({ name = "
+        + json.dumps(TOUCH)
+        + ", output = "
+        + json.dumps(name)
+        + ", transform = "
+        + str(int(transform))
+        + " })\n"
+        + "hl.device({ name = "
+        + json.dumps(STYLUS)
+        + ", output = "
+        + json.dumps(name)
+        + ", transform = "
+        + str(int(transform))
+        + " })"
+    )
+    subprocess.check_call(["hyprctl", "eval", lua], timeout=2, stdout=subprocess.DEVNULL)
+    return True
+
+
+def squeekboard_installed():
+    return subprocess.run(["bash", "-lc", "command -v squeekboard"], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def squeekboard_pids():
+    result = subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return []
+    return [int(line) for line in result.stdout.split() if line.strip().isdigit()]
+
+
+def osk_call(visible):
+    subprocess.run(
+        [
+            "busctl", "--user", "call",
+            OSK_BUS, "/sm/puri/OSK0", OSK_BUS,
+            "SetVisible", "b", "true" if visible else "false",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=2,
+        check=False,
+    )
+
+
+def systemctl_user(action):
+    subprocess.run(
+        ["systemctl", "--user", action, FCITX_UNIT],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=8,
+        check=False,
+    )
+
+
+def toast(title, body, icon, always=False):
+    if not always and power_source() != "ac":
+        return
+    if not shutil_which("omarchy-notification-send"):
+        return
+    subprocess.run(
+        ["omarchy-notification-send", "-g", icon, title, body],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=3,
+        check=False,
+    )
+
+
+def shutil_which(name):
+    return subprocess.run(["bash", "-lc", f"command -v {name}"], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def daemon_pid():
+    try:
+        pid = int(read_text(PID_PATH))
+    except ValueError:
+        return None
+    if pid > 0 and os.path.exists(f"/proc/{pid}"):
+        return pid
+    return None
+
+
+TURN_COPY = {
+    0: ("LANDSCAPE", "Glass is level."),
+    1: ("PORTRAIT", "Glass turned."),
+    2: ("FLIPPED", "Glass is upside down."),
+    3: ("PORTRAIT", "Glass turned the other way."),
+}
+
+
+class Slate:
+    def __init__(self):
+        self.transform = 0
+        self.mode = ""
+        self.pending = None
+        self.streak = 0
+        self.osk_running = False
+        self.fcitx_stopped = False
+        self.pinned = False
+        self.osk_missing_told = False
+        self.started_osk = False
+        self.last_check = 0.0
+        self.accel = AccelReader()
+        self.digitizers_bound = False
+
+    def stop_osk(self):
+        if squeekboard_pids():
+            subprocess.run(["pkill", "-x", "squeekboard"], check=False)
+            for _ in range(20):
+                if not squeekboard_pids():
+                    break
+                time.sleep(0.05)
+        self.osk_running = False
+        self.pinned = False
+        self.started_osk = False
+        if self.fcitx_stopped:
+            systemctl_user("start")
+            self.fcitx_stopped = False
+
+    def start_osk(self):
+        if not squeekboard_installed():
+            if not self.osk_missing_told:
+                self.osk_missing_told = True
+                log("squeekboard is not installed")
+                toast("NO KEYS", "sudo pacman -S squeekboard", "󰌌", always=True)
+            return False
+        if not squeekboard_pids():
+            if not self.fcitx_stopped:
+                systemctl_user("stop")
+                self.fcitx_stopped = True
+                time.sleep(0.3)
+            subprocess.Popen(
+                ["squeekboard"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.started_osk = True
+            for _ in range(30):
+                if squeekboard_pids():
+                    break
+                time.sleep(0.1)
+        self.osk_running = bool(squeekboard_pids())
+        if not self.osk_running:
+            log("squeekboard exited")
+            if self.fcitx_stopped:
+                systemctl_user("start")
+                self.fcitx_stopped = False
+        return self.osk_running
+
+    def sync_osk(self, want, pin):
+        if want:
+            if not self.start_osk():
+                return
+            if pin and not self.pinned:
+                osk_call(True)
+                self.pinned = True
+            elif not pin and self.pinned:
+                osk_call(False)
+                self.pinned = False
+        elif self.osk_running or self.fcitx_stopped or squeekboard_pids():
+            self.stop_osk()
+
+    def note_transform(self, transform, announce):
+        if transform == self.transform:
+            return
+        write_text(TRANSFORM_PATH, str(transform))
+        try:
+            apply_transform(transform)
+        except (subprocess.SubprocessError, OSError) as exc:
+            log(f"transform {transform} failed: {exc}")
+            return
+        previous = self.transform
+        self.transform = transform
+        log(f"transform {previous} -> {transform}")
+        if announce and self.mode == "slate":
+            title, body = TURN_COPY.get(transform, ("TURN", "Glass turned."))
+            toast(title, body, "󰁍")
+
+    def close(self):
+        self.stop_osk()
+        PID_PATH.unlink(missing_ok=True)
+
+    def loop(self):
+        mon = None
+        try:
+            mon = panel_monitor()
+        except (subprocess.SubprocessError, OSError):
+            pass
+        if mon is not None:
+            self.transform = int(mon.get("transform") or 0)
+        write_text(TRANSFORM_PATH, str(self.transform))
+        if not self.digitizers_bound:
+            try:
+                self.digitizers_bound = bool(bind_digitizers(self.transform))
+            except (subprocess.SubprocessError, OSError) as exc:
+                log(f"digitizer bind failed: {exc}")
+        log(f"up, panel transform {self.transform}, power {power_source()}")
+
+        while wayland_alive():
+            if not self.digitizers_bound:
+                try:
+                    self.digitizers_bound = bool(bind_digitizers(self.transform))
+                except (subprocess.SubprocessError, OSError) as exc:
+                    log(f"digitizer bind failed: {exc}")
+            folio = folio_attached()
+            mode = "deck" if folio else "slate"
+            power = power_source()
+            locked = flag(ROTATION_LOCK)
+            pin = flag(OSK_HOLD)
+
+            if mode != self.mode:
+                entered = self.mode != ""
+                if entered:
+                    set_flag(OSK_HOLD, False)
+                    pin = False
+                # Deck on login stays quiet. The boot hook already says jacked in.
+                # Slate is worth one line, including when the session starts undocked.
+                if power == "ac" and (mode == "slate" or entered):
+                    if mode == "slate":
+                        toast("SLATE", "Folio off. Tilt turns the glass.", "󰓶")
+                    else:
+                        toast("DECK", "Folio on. Screen stays landscape.", "󰌌")
+                log(f"mode {self.mode or 'start'} -> {mode} ({power})")
+            self.mode = mode
+            write_text(MODE_PATH, mode)
+
+            desired = self.transform
+            if folio:
+                desired = 0
+                self.pending = None
+                self.streak = 0
+            elif not locked:
+                try:
+                    sample_g = self.accel.poll()
+                    sample = None if sample_g is None else classify(*sample_g, x_sign())
+                except (OSError, ValueError):
+                    sample = None
+                if sample is None:
+                    self.pending = None
+                    self.streak = 0
+                elif sample == self.pending:
+                    self.streak += 1
+                else:
+                    self.pending = sample
+                    self.streak = 1
+                need = 2 if power == "ac" else 3
+                if self.pending is not None and self.streak >= need:
+                    desired = self.pending
+
+            now = time.monotonic()
+            drifted = False
+            if now - self.last_check > 15:
+                self.last_check = now
+                try:
+                    live = panel_monitor()
+                except (subprocess.SubprocessError, OSError):
+                    live = None
+                if live is not None and int(live.get("transform") or 0) != self.transform:
+                    drifted = True
+                    self.transform = int(live.get("transform") or 0)
+
+            if desired != self.transform or drifted:
+                self.note_transform(desired, announce=not folio)
+            else:
+                # Keep the file current so a Hyprland reload comes back to this angle.
+                if read_text(TRANSFORM_PATH) != str(self.transform):
+                    write_text(TRANSFORM_PATH, str(self.transform))
+
+            # Keyboard on the folio: no touch keyboard unless it was pinned.
+            # Folio off: squeekboard watches text fields and shows itself.
+            self.sync_osk(want=(not folio) or pin, pin=pin)
+            time.sleep(0.45 if mode == "slate" else 1.0)
+
+
+def cmd_lock():
+    on = not flag(ROTATION_LOCK)
+    set_flag(ROTATION_LOCK, on)
+    if on:
+        toast("HOLD", "Rotation is locked.", "󰁍", always=True)
+        print("rotation locked")
+    else:
+        toast("FOLLOW", "Tilt turns the glass.", "󰁍", always=True)
+        print("rotation follows tilt")
+
+
+def cmd_keyboard():
+    on = not flag(OSK_HOLD)
+    set_flag(OSK_HOLD, on)
+    if on:
+        toast("KEYS", "Touch keyboard pinned up.", "󰌌", always=True)
+        print("touch keyboard pinned")
+    else:
+        toast("KEYS", "Touch keyboard follows the text field.", "󰌌", always=True)
+        print("touch keyboard automatic")
+    if daemon_pid() is None:
+        print("slate service is not running")
+
+
+def cmd_status():
+    print(f"mode:       {read_text(MODE_PATH) or 'unknown'}")
+    print(f"power:      {power_source()}")
+    print(f"folio:      {'on' if folio_attached() else 'off'}")
+    print(f"transform:  {read_text(TRANSFORM_PATH) or '0'}")
+    print(f"lock:       {'on' if flag(ROTATION_LOCK) else 'off'}")
+    print(f"keys pin:   {'on' if flag(OSK_HOLD) else 'off'}")
+    print(f"osk:        {'running' if squeekboard_pids() else 'stopped'}")
+    print(f"service:    {daemon_pid() or 'down'}")
+    print("accel:      sampled by the service, not from status")
+
+
+def cmd_watch():
+    print("ax ay az -> transform   (ctrl-c to stop)")
+    reader = AccelReader()
+    while True:
+        try:
+            sample = reader.poll()
+        except (OSError, ValueError) as exc:
+            print(exc)
+            sample = None
+        if sample is not None:
+            ax, ay, az = sample
+            print(f"{ax:7.2f} {ay:7.2f} {az:7.2f} -> {classify(ax, ay, az, x_sign())}")
+        time.sleep(0.3)
+
+
+def cmd_self_test():
+    cases = [
+        ((0.0, -9.8, -2.0), 1, 0),
+        ((0.0, 9.8, -2.0), 1, 2),
+        ((9.8, 0.2, 0.0), 1, 1),
+        ((-9.8, 0.2, 0.0), 1, 3),
+        ((9.8, 0.2, 0.0), -1, 3),
+        ((0.2, -0.4, 9.8), 1, None),
+        ((6.0, -6.0, -2.0), 1, None),
+    ]
+    failed = 0
+    for (ax, ay, az), sign, expect in cases:
+        got = classify(ax, ay, az, sign)
+        if got != expect:
+            failed += 1
+            print(f"fail {ax, ay, az} sign {sign}: got {got}, want {expect}")
+    if failed:
+        sys.exit(1)
+    print("ok")
+
+
+def daemon():
+    handle = LOCK_PATH.open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    write_text(PID_PATH, str(os.getpid()))
+    slate = Slate()
+
+    def finish(signum, frame):
+        slate.close()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, finish)
+    signal.signal(signal.SIGINT, finish)
+    try:
+        slate.loop()
+    finally:
+        slate.close()
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd != "self-test" and not on_flow_z13():
+        return
+    if cmd != "self-test":
+        STATE.mkdir(parents=True, exist_ok=True)
+    if cmd in ("run", "daemon"):
+        daemon()
+    elif cmd == "lock":
+        cmd_lock()
+    elif cmd == "keyboard":
+        cmd_keyboard()
+    elif cmd == "status":
+        cmd_status()
+    elif cmd == "watch":
+        cmd_watch()
+    elif cmd == "self-test":
+        cmd_self_test()
+    else:
+        print("usage: cp2077-slate [run|lock|keyboard|status|watch|self-test]", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

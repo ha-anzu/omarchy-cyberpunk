@@ -11,6 +11,8 @@ This file is the record of the behavior and the files. `NOTES.md` is the short l
 | `shader/cp2077.frag` | Full-screen glitch. Quiet windows `8.0` s and `12.5` s |
 | `bin/cp2077-glitch` | `Super+Shift+Alt+G`. Turns the shader, damage tracking, and vfr together |
 | `bin/cp2077-keys` | Keyboard glitch. Brightness on most ASUS boards. Live color on the Flow Z13 GZ301ZE |
+| `bin/cp2077-slate` | Flow Z13 tablet posture. Folio on stays landscape. Folio off rotates, maps the pen, and raises the touch keyboard |
+| `SLATE.md` | Agent notes for that model. Other machines do not install the slate blocks |
 | `bin/cp2077-walls` | One wallpaper per workspace, with a fallback |
 | `bin/omarchy-screensaver` | Breach-protocol idle screen. Headline CONNECTION FLATLINED. Must stay executable |
 | `bin/cp2077-sixel.c` | Fixed-palette sixel encoder. `install.sh` compiles it with gcc |
@@ -62,6 +64,22 @@ Three burst shapes, picked per hit:
 Quiet time is about 4–9 seconds, and about one hit in five is half that. The glitch-off flag, or a backlight level of 0, leaves the lights still. One process, with `flock`. The script restores the previous color and brightness when it exits.
 
 Never write `cmd` `1` to `kbd_rgb_mode`. That saves into the controller. A live write (`cmd` `0`) is the whole point. A save on every hit wears the controller. The LEDs themselves are inside normal use. `KEYBOARD.md` has the other keyboards.
+
+## Slate
+
+On the ROG Flow Z13 GZ301ZE, `bin/cp2077-slate` is the tablet posture. `install.sh` writes the marked blocks only when `product_name` contains `GZ301ZE`. The script exits on any other model. `SLATE.md` is the procedure.
+
+Deck means the folio is attached. An input named with `N-KEY Device Touchpad` is the marker. The panel stays landscape and fcitx stays up. Slate means that touchpad is gone. The glass follows the accelerometer, the pen keeps the same transform as the panel, and squeekboard replaces fcitx until the folio returns.
+
+Rotation, the pen, palm rejection, and the touch keyboard run on AC and on battery. Battery waits for 3 steady samples. AC waits for 2. Notices for SLATE, DECK, and turns are AC only.
+
+`Super+Alt+R` locks rotation. `Super+Shift+K` pins the touch keyboard. `Super+K` stays the keybindings menu. A three-finger tap locks rotation. A swipe up from the bottom edge pins the keyboard. Three fingers sideways change workspace.
+
+The digitizer is ELAN9008, `04F3:2ED7`. The glass and the stylus share a libinput group, so the pen mutes fingers by itself. Do not add a palm-rejection process. Do not give the panel transform to a different tablet.
+
+The accelerometer is `accel_3d` on USB `0416:5020`. Read the sysfs values. One reader. Never kill that read. A killed read wedges the hub. `iio-sensor-proxy` does not see samples on this hub. Leave the service enabled and do not use it as the source.
+
+The output name is discovered at runtime and stored in `panel-output` on the machine. It is not in the repo. `extras/slate-monitors.lua` matches the panel by description, keeps the rate from `display-hz`, and leaves scale on `auto`. A mode change from the power script has to pass the saved transform or the glass snaps to landscape. `x_sign` lives in `slate.conf`. A second install does not overwrite it.
 
 ## Wallpapers
 
@@ -163,6 +181,7 @@ What the script changes:
 
 - Replaces `~/.config/omarchy/themes/cyberpunk-2077` with a copy that has no `.git`.
 - Copies `bin/`, the shader, the post-boot hook, the Night City icon theme, `nightcity.workspaces`, and `nightcity.frame`.
+- On a Flow Z13 GZ301ZE, adds the slate blocks and starts `cp2077-slate`. Other models skip that. `slate.conf` is written only if it is missing.
 - Copies the screensaver into `~/.config/omarchy/bin` and compiles `cp2077-sixel` there with `gcc -O2`.
 - Builds the `nightcity` pointer into `~/.local/share/icons/nightcity` and selects it at size 32.
 - Installs the lock clone unless another lock plugin is already enabled.
@@ -176,6 +195,8 @@ What the script changes:
 What it does not change:
 
 - It does not install `extras/monitors-60hz.lua`.
+- It does not install the slate blocks on any model except the Flow Z13 GZ301ZE.
+- It does not overwrite `slate.conf` on a second run.
 - It does not download wallpapers.
 - It does not read hardware serials.
 - It does not write keyboard color into flash.
@@ -190,7 +211,8 @@ A second run refreshes the theme's own files and the marked blocks. It still wil
 - Official wallpaper binaries.
 - A serial, a board serial, a product UUID, a hostname, a home directory, an email address, a MAC, a machine id, or a copied Aura object path.
 - Per-key USB color writes. This keyboard cannot do them.
-- A forced monitor name or refresh rate.
+- A forced monitor name or refresh rate. The Flow Z13 slate block reads the rate the power script already saved and leaves scale on auto.
+- Killing an accelerometer read. That wedges the sensor hub.
 - A second copy of the Omarchy lock service or polkit agent inside git. The clones overlay the view. The service files stay the ones that shipped with Omarchy.
 - The compiled `cp2077-sixel` binary. The C source is what the repo keeps.
 - The compiled pointer. `cursor/` keeps the SVG source. `install.sh` builds it.

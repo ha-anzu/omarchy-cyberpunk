@@ -13,6 +13,7 @@ else
 fi
 
 HOME_DIR=${HOME:?}
+slate_model=0
 CFG="$HOME_DIR/.config"
 THEME_DST="$CFG/omarchy/themes/cyberpunk-2077"
 HYPR="$CFG/hypr"
@@ -103,7 +104,7 @@ mkdir -p "$CFG/omarchy/themes" "$CFG/omarchy/bin" "$CFG/omarchy/plugins" \
 
 rm -rf "$THEME_DST"
 cp -a "$SRC/theme" "$THEME_DST"
-chmod +x "$SRC/bin/omarchy-screensaver" "$SRC/bin/cp2077-glitch" "$SRC/bin/cp2077-keys" "$SRC/bin/cp2077-walls" "$SRC/hooks/"*
+chmod +x "$SRC/bin/omarchy-screensaver" "$SRC/bin/cp2077-glitch" "$SRC/bin/cp2077-keys" "$SRC/bin/cp2077-walls" "$SRC/bin/cp2077-slate" "$SRC/hooks/"*
 cp -a "$SRC/bin/." "$CFG/omarchy/bin/"
 if command -v gcc >/dev/null; then
   gcc -O2 -o "$CFG/omarchy/bin/cp2077-sixel" "$SRC/bin/cp2077-sixel.c"
@@ -162,6 +163,19 @@ upsert "$HYPR/looknfeel.lua" nightcity-glitch "$(cat "$SRC/extras/looknfeel.lua"
 upsert "$HYPR/hyprland.lua" nightcity-path "$(cat "$SRC/extras/hyprland.lua")"
 upsert "$HYPR/bindings.lua" nightcity-key "$(cat "$SRC/extras/bindings.lua")"
 upsert "$HYPR/autostart.lua" nightcity-start "$(cat "$SRC/extras/autostart.lua")"
+
+# Slate is the Flow Z13 tablet posture. Other models do not get these blocks.
+# slate.conf is written once so a later run does not reset x_sign.
+if [[ -r /sys/class/dmi/id/product_name ]] && grep -q GZ301ZE /sys/class/dmi/id/product_name; then
+  slate_model=1
+  if [[ ! -f $CFG/omarchy/slate.conf ]]; then
+    cp -a "$SRC/extras/slate.conf" "$CFG/omarchy/slate.conf"
+  fi
+  upsert "$HYPR/monitors.lua" nightcity-slate-monitor "$(cat "$SRC/extras/slate-monitors.lua")"
+  upsert "$HYPR/input.lua" nightcity-slate-input "$(cat "$SRC/extras/slate-input.lua")"
+  upsert "$HYPR/bindings.lua" nightcity-slate-key "$(cat "$SRC/extras/slate-bindings.lua")"
+  upsert "$HYPR/autostart.lua" nightcity-slate "$(cat "$SRC/extras/slate-autostart.lua")"
+fi
 
 python3 - << 'PY'
 import json
@@ -273,6 +287,9 @@ if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null; t
   fi
   setsid "$CFG/omarchy/bin/cp2077-walls" >/dev/null 2>&1 < /dev/null &
   setsid "$CFG/omarchy/bin/cp2077-keys" >/dev/null 2>&1 < /dev/null &
+  if [[ $slate_model == 1 ]]; then
+    setsid "$CFG/omarchy/bin/cp2077-slate" >/dev/null 2>&1 < /dev/null &
+  fi
 fi
 
 if command -v omarchy >/dev/null; then
@@ -295,3 +312,7 @@ The lock clone is installed only when no other lock plugin is already enabled.
 The polkit clone is installed only when no other polkit plugin is already enabled.
 See NOTES.md before changing the shader, the frames, or the lock.
 EOF
+
+if [[ $slate_model == 1 ]]; then
+  echo "  Slate   folio off rotates this Flow Z13. See SLATE.md."
+fi

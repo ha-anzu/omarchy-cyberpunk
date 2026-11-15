@@ -43,6 +43,13 @@ The pointer theme is nightcity, size 32. install.sh builds it from
 cursor/. Do not commit the compiled cursor. The saver must restore
 cursor:invisible to false.
 
+On a ROG Flow Z13 GZ301ZE, read SLATE.md before touching rotation, the pen,
+or the touch keyboard. bin/cp2077-slate is that model only. Rotation, the
+pen, and the touch keyboard run on battery. Turn notices are AC only.
+Never kill a raw accelerometer read. Never write an output name, a panel
+scale, a serial, or a home path into the repo. Other models do not get
+the slate blocks.
+
 If I also want the keyboard to glitch, read KEYBOARD.md first.
 Detect the keyboard. Do not reuse the ASUS script on other hardware.
 Never save a keyboard color to flash. Never write a serial, a UUID,

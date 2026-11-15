@@ -41,6 +41,8 @@ The glitch redraws the whole screen so it can move. On a Flow Z13 that was about
 
 ASUS lights flicker with it. A ROG Flow Z13 (GZ301ZE) cycles yellow, cyan, red, and neon green across the whole keyboard. It is one backlight zone, and the color is live only. Another keyboard: hand your agent `KEYBOARD.md`. It picks the method from the model.
 
+On that same Flow Z13, taking the folio off lets the glass follow the tilt. The pen stays under the nib, and a text field brings up the touch keyboard. Battery keeps those. The turn notices are only while plugged in. `SLATE.md` is the detail. Other models do not install it.
+
 Window frames are broken yellow lines. Only the focused window glows, and a very dim red wash sits behind it. Those frames hide while the screensaver is up. The lock page, the password plate, the fingerprint plate, and a polkit fingerprint prompt stay a 1 px stroke with no glow. The idle screen is a breach protocol with CONNECTION FLATLINED across the top. The pointer is the same yellow. `NOTES.md` is the short version. `CHANGES.md` is the full record.
 
 ## 60 Hz
