@@ -46,13 +46,30 @@ print(nums[2], nums[3], nums[4])'
 
   c_set_color() {
     local r=$1 g=$2 b=$3 path
+    # Both slots get this colour. A black second slot is what the board
+    # falls back to when writes stop, so the quiet gap goes fully dark.
     for path in "${devs[@]}"; do
       busctl set-property xyz.ljones.Asusd "$path" xyz.ljones.Aura LedModeData \
-        '(uu(yyy)(yyy)ss)' 0 0 "$r" "$g" "$b" 0 0 0 "Med" "Right" >/dev/null
+        '(uu(yyy)(yyy)ss)' 0 0 "$r" "$g" "$b" "$r" "$g" "$b" "Med" "Right" >/dev/null
     done
   }
 
-  read -r base_r base_g base_b < <(c_read_color) || return 1
+  # Black is the off state, not a colour to sit on between glitches.
+  c_take_base() {
+    local fresh r g b
+    fresh="$(c_read_color)" || return 1
+    read -r r g b <<<"$fresh" || return 1
+    [[ $r == 0 && $g == 0 && $b == 0 ]] && return 1
+    base_r=$r
+    base_g=$g
+    base_b=$b
+  }
+
+  if ! c_take_base; then
+    base_r=252
+    base_g=238
+    base_b=10
+  fi
 
   c_restore() {
     [[ -n ${base_r:-} ]] && c_set_color "$base_r" "$base_g" "$base_b" || true
@@ -73,7 +90,10 @@ print(nums[2], nums[3], nums[4])'
   c_sync_brightness() {
     local path
     now="$(brightnessctl -d "$dev" get 2>/dev/null || echo 0)"
-    [[ $now == 0 || $now == "$saved_bright" ]] && return 0
+    [[ $now == 0 ]] && return 0
+    if [[ ${1:-} != force && $now == "$saved_bright" ]]; then
+      return 0
+    fi
     for path in "${devs[@]}"; do
       busctl set-property xyz.ljones.Asusd "$path" xyz.ljones.Aura Brightness u "$now" >/dev/null
     done
@@ -149,10 +169,11 @@ print(nums[2], nums[3], nums[4])'
       continue
     fi
     paused=0
-    c_sync_brightness
-    if fresh="$(c_read_color)"; then
-      read -r base_r base_g base_b <<<"$fresh"
-    fi
+    c_sync_brightness force
+    c_take_base || true
+    # Hold the resting colour through the quiet gap. One write at the
+    # start, then about once a second, so the board cannot idle to black.
+    c_set_color "$base_r" "$base_g" "$base_b" || true
     gap="$(c_next_gap)"
     waited=0
     while ((waited < gap)); do
@@ -163,8 +184,10 @@ print(nums[2], nums[3], nums[4])'
         sleep 0.4
         continue 2
       fi
-      if fresh="$(c_read_color)"; then
-        read -r base_r base_g base_b <<<"$fresh"
+      c_take_base || true
+      if (( waited % 10 == 0 )); then
+        c_sync_brightness force
+        c_set_color "$base_r" "$base_g" "$base_b" || true
       fi
     done
     c_burst
