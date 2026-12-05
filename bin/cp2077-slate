@@ -16,6 +16,7 @@ import fcntl
 import glob
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -31,6 +32,18 @@ STYLUS = "elan9008:00-04f3:2ed7-stylus"
 FOLIO_MARK = "N-KEY Device Touchpad"
 OSK_BUS = "sm.puri.OSK0"
 FCITX_UNIT = "omarchy-fcitx5.service"
+# foot speaks text-input, but it does not ask for a keyboard on its own.
+# The same is true of the other terminals used on this desktop.
+TERMINAL_CLASSES = (
+    "foot",
+    "ghostty",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "org.wezfurlong.wezterm",
+    "konsole",
+    "org.kde.konsole",
+)
 
 LOCK_PATH = STATE / "rog-slate.lock"
 PID_PATH = STATE / "rog-slate.pid"
@@ -130,42 +143,114 @@ def accel_device():
 
 
 class AccelReader:
-    """One sample at a time. Killing a read wedges the HID sensor hub."""
+    """One child, left alive until its read returns. Never kill that child.
+
+    It waits on stdin and reads one sample per request. Deck mode does not
+    request a sample, so a folio-on machine does not sit on the sensor hub.
+    A missing sample (the read is still in the hub) is None, not a new pose.
+    """
 
     def __init__(self):
         self.proc = None
+        self.requested = False
+        self.discard = False
 
-    def poll(self):
+    def close(self):
+        proc = self.proc
+        self.proc = None
+        self.requested = False
+        if proc is None or proc.poll() is not None:
+            return
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def park(self):
+        """Ignore a sample that finishes after the folio is back. Do not kill the read."""
+        self.discard = self.requested
+
+    def _ensure(self):
         if self.proc is not None and self.proc.poll() is None:
-            return None
-        if self.proc is not None:
-            out = ""
-            if self.proc.stdout is not None:
-                out = self.proc.stdout.read()
-            self.proc = None
-            parts = out.split()
-            if len(parts) != 4:
-                raise TimeoutError("accelerometer")
-            scale = float(parts[0])
-            return tuple(int(part) * scale for part in parts[1:])
-
-        device = accel_device()
-        if device is None:
-            raise TimeoutError("accelerometer")
+            return
+        self.proc = None
+        self.requested = False
         script = (
-            "import pathlib\n"
-            f"d = pathlib.Path({str(device)!r})\n"
-            "scale = d.joinpath('in_accel_scale').read_text().strip()\n"
-            "axes = [d.joinpath(f'in_accel_{a}_raw').read_text().strip() for a in 'xyz']\n"
-            "print(scale, *axes)\n"
+            "import pathlib, sys\n"
+            "dev = None\n"
+            "root = pathlib.Path('/sys/bus/iio/devices')\n"
+            "for path in sorted(root.glob('iio:device*')):\n"
+            "    try:\n"
+            "        if path.joinpath('name').read_text().strip() == 'accel_3d':\n"
+            "            dev = path\n"
+            "            break\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "if dev is None:\n"
+            "    sys.exit(2)\n"
+            "while True:\n"
+            "    if sys.stdin.read(1) == '':\n"
+            "        break\n"
+            "    try:\n"
+            "        scale = dev.joinpath('in_accel_scale').read_text().strip()\n"
+            "        axes = [dev.joinpath('in_accel_%s_raw' % a).read_text().strip() for a in 'xyz']\n"
+            "    except OSError:\n"
+            "        print('err', flush=True)\n"
+            "        continue\n"
+            "    print(scale, *axes, flush=True)\n"
         )
         self.proc = subprocess.Popen(
-            ["python3", "-c", script],
+            ["python3", "-u", "-c", script],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            bufsize=1,
         )
-        return None
+
+    def _request(self):
+        if self.requested or self.proc is None or self.proc.stdin is None:
+            return
+        try:
+            self.proc.stdin.write("x")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            self.proc = None
+            self.requested = False
+            return
+        self.requested = True
+
+    def poll(self):
+        self._ensure()
+        if self.proc is None or self.proc.stdout is None:
+            raise TimeoutError("accelerometer")
+        if self.proc.poll() is not None:
+            self.proc = None
+            self.requested = False
+            raise TimeoutError("accelerometer")
+        ready, _, _ = select.select([self.proc.stdout], [], [], 0)
+        if not ready:
+            if not self.requested:
+                self._request()
+            return None
+        line = self.proc.stdout.readline()
+        self.requested = False
+        if line == "":
+            self.proc = None
+            raise TimeoutError("accelerometer")
+        if self.discard:
+            self.discard = False
+            self._request()
+            return None
+        parts = line.split()
+        if len(parts) != 4:
+            self._request()
+            raise TimeoutError("accelerometer")
+        scale = float(parts[0])
+        sample = tuple(int(part) * scale for part in parts[1:])
+        self._request()
+        return sample
 
 
 def classify(ax, ay, az, sign):
@@ -197,6 +282,24 @@ def hyprctl_json(command):
     out = subprocess.check_output(["hyprctl", *command, "-j"], text=True, timeout=2)
     import json
     return json.loads(out)
+
+
+def focused_class():
+    try:
+        win = hyprctl_json(["activewindow"])
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return ""
+    if not isinstance(win, dict):
+        return ""
+    return (win.get("class") or win.get("initialClass") or "").strip().lower()
+
+
+def terminal_focused(klass):
+    if not klass or "screensaver" in klass:
+        return False
+    if klass in TERMINAL_CLASSES:
+        return True
+    return any(klass.endswith("." + name) for name in TERMINAL_CLASSES)
 
 
 def on_flow_z13():
@@ -367,7 +470,10 @@ class Slate:
         self.pinned = False
         self.osk_missing_told = False
         self.started_osk = False
+        self.terminal_shown = False
         self.last_check = 0.0
+        self.last_bad_accel = 0.0
+        self.last_accel_kind = ""
         self.accel = AccelReader()
         self.digitizers_bound = False
 
@@ -381,6 +487,7 @@ class Slate:
         self.osk_running = False
         self.pinned = False
         self.started_osk = False
+        self.terminal_shown = False
         if self.fcitx_stopped:
             systemctl_user("start")
             self.fcitx_stopped = False
@@ -416,16 +523,31 @@ class Slate:
                 self.fcitx_stopped = False
         return self.osk_running
 
-    def sync_osk(self, want, pin):
+    def sync_osk(self, want, pin, terminal):
         if want:
             if not self.start_osk():
                 return
             if pin and not self.pinned:
                 osk_call(True)
                 self.pinned = True
+                self.terminal_shown = False
+                log("keyboard pinned")
             elif not pin and self.pinned:
                 osk_call(False)
                 self.pinned = False
+                log("keyboard unpinned")
+            if not self.pinned:
+                # Keep the board up while a terminal is focused. foot does not
+                # send a text-input enter, so squeekboard never shows itself.
+                if terminal:
+                    osk_call(True)
+                    if not self.terminal_shown:
+                        self.terminal_shown = True
+                        log("keyboard shown for terminal")
+                elif self.terminal_shown:
+                    osk_call(False)
+                    self.terminal_shown = False
+                    log("keyboard hidden")
         elif self.osk_running or self.fcitx_stopped or squeekboard_pids():
             self.stop_osk()
 
@@ -446,6 +568,7 @@ class Slate:
             toast(title, body, "󰁍")
 
     def close(self):
+        self.accel.close()
         self.stop_osk()
         PID_PATH.unlink(missing_ok=True)
 
@@ -498,23 +621,44 @@ class Slate:
                 desired = 0
                 self.pending = None
                 self.streak = 0
+                self.accel.park()
             elif not locked:
+                failed = False
                 try:
                     sample_g = self.accel.poll()
-                    sample = None if sample_g is None else classify(*sample_g, x_sign())
-                except (OSError, ValueError):
-                    sample = None
-                if sample is None:
-                    self.pending = None
-                    self.streak = 0
-                elif sample == self.pending:
-                    self.streak += 1
-                else:
-                    self.pending = sample
-                    self.streak = 1
-                need = 2 if power == "ac" else 3
-                if self.pending is not None and self.streak >= need:
-                    desired = self.pending
+                except (OSError, ValueError) as exc:
+                    failed = True
+                    sample_g = None
+                    now_bad = time.monotonic()
+                    if now_bad - self.last_bad_accel > 30:
+                        self.last_bad_accel = now_bad
+                        log(f"accel failed: {exc}")
+                if not failed and sample_g is not None:
+                    ax, ay, az = sample_g
+                    # A hub timeout comes back as zeros. That is not a pose,
+                    # and it must not wipe a streak that was already building.
+                    if math.hypot(ax, ay, az) < 2.0:
+                        now_bad = time.monotonic()
+                        if now_bad - self.last_bad_accel > 30:
+                            self.last_bad_accel = now_bad
+                            log(f"accel {ax:.2f} {ay:.2f} {az:.2f} ignored")
+                    else:
+                        sample = classify(ax, ay, az, x_sign())
+                        kind = "none" if sample is None else str(sample)
+                        if kind != self.last_accel_kind:
+                            self.last_accel_kind = kind
+                            log(f"accel {ax:.2f} {ay:.2f} {az:.2f} -> {kind}")
+                        if sample is None:
+                            self.pending = None
+                            self.streak = 0
+                        elif sample == self.pending:
+                            self.streak += 1
+                        else:
+                            self.pending = sample
+                            self.streak = 1
+                        need = 2 if power == "ac" else 3
+                        if self.pending is not None and self.streak >= need:
+                            desired = self.pending
 
             now = time.monotonic()
             drifted = False
@@ -536,8 +680,12 @@ class Slate:
                     write_text(TRANSFORM_PATH, str(self.transform))
 
             # Keyboard on the folio: no touch keyboard unless it was pinned.
-            # Folio off: squeekboard watches text fields and shows itself.
-            self.sync_osk(want=(not folio) or pin, pin=pin)
+            # Folio off: squeekboard for real text fields, and forced up while
+            # a terminal (foot, and this session) is the focused window.
+            terminal = False
+            if not folio and not pin:
+                terminal = terminal_focused(focused_class())
+            self.sync_osk(want=(not folio) or pin, pin=pin, terminal=terminal)
             time.sleep(0.45 if mode == "slate" else 1.0)
 
 

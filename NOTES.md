@@ -2,6 +2,8 @@
 
 Short version for the next person, or the next agent. The long record is `CHANGES.md`.
 
+**Omarchy 4.6 is a move, not a reinstall.** Hyprland 0.57.2 is on disk while an old session can still be the one on screen. Do not run `install.sh` again to pick it up. Rebuild hyprgrass from the pin in `ha-anzu/omarchy-desk` `move-4.6`, refresh `fingerprint-verdict.patch` against the new lock service, and reboot only after that. The next agent starts at `move-4.6/AGENT.md` in that repo.
+
 **Install with `install.sh`.** `omarchy theme install` sees the `.git` folder and throws away `hyprland.lua`. The script copies the theme without that folder, so the lua stays.
 
 **Do not retune the glitch.** `shader/cp2077.frag` is the look. Quiet windows are `8.0` (always) and `12.5` (30%). Idle split stays tiny so text stays solid. Hits are uneven on purpose.

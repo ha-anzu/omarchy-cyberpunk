@@ -28,7 +28,7 @@ The script finds the internal panel at runtime and writes its name to `~/.local/
 
 The accelerometer is `accel_3d` on the sensor hub, USB `0416:5020`. `iio-sensor-proxy` logs that the buffer has no data. Leave that service enabled. Do not use it as the orientation source.
 
-Read `in_accel_x_raw`, `in_accel_y_raw`, and `in_accel_z_raw` yourself. One reader at a time. Never wrap that read in `timeout`, and never kill it. A killed read leaves the hub waiting, and every later read sticks.
+Read `in_accel_x_raw`, `in_accel_y_raw`, and `in_accel_z_raw` yourself. One child, left alive until its read returns. It waits on stdin and reads one sample per request. Deck mode does not request a sample, so a folio-on machine does not sit on the hub. A sample that finishes after the folio is back is discarded. Never wrap that read in `timeout`, and never kill the child. A killed read leaves the hub waiting, and every later read sticks.
 
 If the reads stick, rebind the `hid-sensor-hub` interface whose id contains `0416:5020`. Do not unbind the `hid-generic` interface on the same USB device. Do not unbind the folio.
 
