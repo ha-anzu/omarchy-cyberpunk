@@ -29,24 +29,33 @@ flow_z13_color() {
   ((${#devs[@]})) || return 1
   brightnessctl -d "$dev" get >/dev/null 2>&1 || return 1
 
-  # Night City yellow. After a glitch the board is put back here.
-  # The second slot is yellow too: a black second slot is what shows
-  # for a few seconds once the writes stop.
-  rest_r=252 rest_g=238 rest_b=10
+  c_read_color() {
+    busctl get-property xyz.ljones.Asusd "${devs[0]}" xyz.ljones.Aura LedModeData 2>/dev/null \
+      | python3 -c 'import sys
+parts = sys.stdin.read().split()
+nums = []
+for part in parts[1:]:
+    if part.isdigit():
+        nums.append(part)
+    else:
+        break
+if len(nums) < 5:
+    raise SystemExit(1)
+print(nums[2], nums[3], nums[4])'
+  }
 
   c_set_color() {
-    local r=$1 g=$2 b=$3 r2=${4:-0} g2=${5:-0} b2=${6:-0} path
+    local r=$1 g=$2 b=$3 path
     for path in "${devs[@]}"; do
       busctl set-property xyz.ljones.Asusd "$path" xyz.ljones.Aura LedModeData \
-        '(uu(yyy)(yyy)ss)' 0 0 "$r" "$g" "$b" "$r2" "$g2" "$b2" "Med" "Right" >/dev/null
+        '(uu(yyy)(yyy)ss)' 0 0 "$r" "$g" "$b" 0 0 0 "Med" "Right" >/dev/null
     done
   }
 
+  read -r base_r base_g base_b < <(c_read_color) || return 1
+
   c_restore() {
-    c_set_color "$rest_r" "$rest_g" "$rest_b" "$rest_r" "$rest_g" "$rest_b" || true
-    # One brightness write. A colour write can put the saved level back,
-    # and repeating it through the quiet gap makes the backlight strobe.
-    c_sync_brightness force || true
+    [[ -n ${base_r:-} ]] && c_set_color "$base_r" "$base_g" "$base_b" || true
   }
   c_stop() {
     c_restore
@@ -64,10 +73,7 @@ flow_z13_color() {
   c_sync_brightness() {
     local path
     now="$(brightnessctl -d "$dev" get 2>/dev/null || echo 0)"
-    [[ $now == 0 ]] && return 0
-    if [[ ${1:-} != force && $now == "$saved_bright" ]]; then
-      return 0
-    fi
+    [[ $now == 0 || $now == "$saved_bright" ]] && return 0
     for path in "${devs[@]}"; do
       busctl set-property xyz.ljones.Asusd "$path" xyz.ljones.Aura Brightness u "$now" >/dev/null
     done
@@ -129,12 +135,10 @@ flow_z13_color() {
         i=$((i + 1))
       done
     fi
-    c_restore
+    c_set_color "$base_r" "$base_g" "$base_b" || true
   }
 
-  local paused=0 gap waited
-  # Sit on yellow before the first glitch, not on a leftover black slot.
-  c_restore
+  local paused=0 gap waited fresh
   while true; do
     if [[ -f $flag ]] || c_light_off; then
       if ((paused == 0)); then
@@ -146,6 +150,9 @@ flow_z13_color() {
     fi
     paused=0
     c_sync_brightness
+    if fresh="$(c_read_color)"; then
+      read -r base_r base_g base_b <<<"$fresh"
+    fi
     gap="$(c_next_gap)"
     waited=0
     while ((waited < gap)); do
@@ -155,6 +162,9 @@ flow_z13_color() {
       if c_light_off; then
         sleep 0.4
         continue 2
+      fi
+      if fresh="$(c_read_color)"; then
+        read -r base_r base_g base_b <<<"$fresh"
       fi
     done
     c_burst
