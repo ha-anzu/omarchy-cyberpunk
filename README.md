@@ -35,6 +35,10 @@ Do not use `omarchy theme install` on this repo. It strips the lua.
 | Pointer | yellow arrow, dark edge, cyan tick |
 | Bar | district callsigns, clock says NC |
 
+## Companion
+
+The [cyberdeck](https://github.com/ha-anzu/cyberdeck) is another piece in the same series: a C++/Qt Quick dashboard that jacks in after idle and shows live telemetry. It is its own repo and its own install, separate from `install.sh`.
+
 ## Two things to know
 
 The glitch redraws the whole screen so it can move. On a Flow Z13 that was about 1 W extra at 120 Hz, and about 0.5–1 W at 60 Hz on battery. The same key turns it off.
