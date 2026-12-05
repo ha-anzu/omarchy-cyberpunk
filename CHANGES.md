@@ -6,12 +6,13 @@ This file is the record of the behavior and the files. `NOTES.md` is the short l
 
 ## Omarchy 4.6
 
-Omarchy 4.6.0-1 and Hyprland 0.57.2 are installed. A session that was started on 0.56.2 keeps running that compositor until reboot. Do not re-run `install.sh` to chase the update. It would replace the menu extension and the marked Hyprland blocks, and it will not add `nightcity.frame` while another frame plugin is already enabled.
+Omarchy 4.6.0-1 and Hyprland 0.57.2 (`11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`) are what the rebooted session runs. The kernel in that session is `7.3.6-11-omarchy`. Do not re-run `install.sh` to chase the update. It would replace the menu extension and the marked Hyprland blocks, and it will not add `nightcity.frame` while another frame plugin is already enabled.
 
-What the update changes for this theme:
+What the move changed for this theme:
 
-- Hyprgrass has to be rebuilt for Hyprland `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`. The pin is hyprgrass `50e166017adc294c0c780c123022deebe99a4b05`. The steps live in [ha-anzu/omarchy-desk](https://github.com/ha-anzu/omarchy-desk) under `move-4.6/`. Do not load that binary into a compositor that is still 0.56.2.
-- `fingerprint-verdict.patch` does not apply cleanly to the Omarchy 4.6 lock service. One `Service.qml` hunk fails. Refresh the patch before replacing a live lock service. The plate stays 1 px. Do not lock the session to check it.
+- Hyprgrass `50e166017adc294c0c780c123022deebe99a4b05` is the pin for that Hyprland commit. The build notes are in [ha-anzu/omarchy-desk](https://github.com/ha-anzu/omarchy-desk) under `touch-scroll/`. Do not build a later hyprgrass commit for this Hyprland. Replacing `libhyprgrass.so` in place, while the compositor already has that path mapped, makes the next load report `missing apiver/init func`. A new Hyprland process loads the new file. Copying the new binary to a different path loads it in the current process.
+- `fingerprint-verdict.patch` applies cleanly to the Omarchy 4.6 lock service. The 4.6 preview plate passes `backgroundVersionPrefix` and `wallpaperDecodeSize`, which is the hunk that used to fail. `LockView.qml` accepts those two bindings and still draws the 1 px plate. DENIED and ACCESS DENIED stay red. MATCH and ACCESS GRANTED stay cyan. Do not lock the session to check it. Preview with `omarchy-shell lock preview`, `previewPlate`, and `hidePreview`.
+- The polkit plate was left as the 1 px agent. The 4.6 shell did not reject it.
 - `bin/cp2077-slate` keeps one accelerometer child until the read returns, and parks it when the folio comes back. It does not kill the read. Terminals in its class list get the touch keyboard, because those windows do not ask for one.
 
 The battery pause for the frame overlay, the 60 second battery blank, and the bar layout are machine pieces. They are in `omarchy-desk`, not in this theme.
